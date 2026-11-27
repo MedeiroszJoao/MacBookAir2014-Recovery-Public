@@ -153,13 +153,23 @@ jobs:
               print(f"SHA256 {relative}: {digest}", flush=True)
           PY
 
-      - name: Validate config with OCLP-bundled ocvalidate
+      - name: Build and run ocvalidate matching OpenCore 1.0.4
         working-directory: OCLP
         run: |
           set -euo pipefail
-          OCVALIDATE="$PWD/payloads/OpenCore/ocvalidate"
           CONFIG="$PWD/Build-Folder/OpenCore-Build/EFI/OC/config.plist"
-          test -x "$OCVALIDATE"
+          mkdir -p "$RUNNER_TEMP/opencore-1.0.4"
+          curl --fail --location --retry 3 --retry-delay 2 \
+            "https://github.com/acidanthera/OpenCorePkg/releases/download/1.0.4/OpenCore-1.0.4-RELEASE.zip" \
+            --output "$RUNNER_TEMP/OpenCore-1.0.4-RELEASE.zip"
+          ditto -x -k "$RUNNER_TEMP/OpenCore-1.0.4-RELEASE.zip" "$RUNNER_TEMP/opencore-1.0.4"
+          OCVALIDATE="$(find "$RUNNER_TEMP/opencore-1.0.4" -type f -name ocvalidate -perm -111 -print -quit)"
+          if [ -z "$OCVALIDATE" ]; then
+            echo "::error::Could not find executable ocvalidate in official OpenCore 1.0.4 release archive"
+            find "$RUNNER_TEMP/opencore-1.0.4" -maxdepth 5 -print | sort
+            exit 1
+          fi
+          echo "Using matching validator: $OCVALIDATE"
           "$OCVALIDATE" "$CONFIG"
 
       - name: Upload complete OCLP bootstrap artifact
