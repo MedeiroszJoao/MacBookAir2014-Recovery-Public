@@ -127,7 +127,7 @@ jobs:
           # redundant by OpenCore 1.0.4 ocvalidate.
           misc = config.setdefault("Misc", {})
           bless = misc.get("BlessOverride", [])
-          windows_boot_manager = r"\\EFI\\Microsoft\\Boot\\bootmgfw.efi"
+          windows_boot_manager = r"\EFI\Microsoft\Boot\bootmgfw.efi"
           filtered_bless = [entry for entry in bless if entry.lower() != windows_boot_manager.lower()]
           if len(filtered_bless) != len(bless):
               print("Removed OCLP-added Windows Boot Manager BlessOverride (not used by this macOS-only recovery media).", flush=True)
