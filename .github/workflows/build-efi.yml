@@ -51,20 +51,33 @@ jobs:
         run: |
           python OpenCore-Patcher-GUI.command --build --model MacBookAir6,2 --verbose
 
-      - name: Validate EFI model, privacy, paths and hashes
+      - name: Inspect generated EFI structure
         working-directory: OCLP
         shell: bash
         run: |
           set -euo pipefail
           EFI="$PWD/Build-Folder/OpenCore-Build/EFI"
+          echo "Generated EFI root: $EFI"
+          test -d "$EFI"
+          find "$EFI" -maxdepth 3 -print | sort
+          for relative in "BOOT/BOOTx64.efi" "OC/OpenCore.efi" "OC/config.plist"; do
+            path="$EFI/$relative"
+            if [ ! -s "$path" ]; then
+              echo "::error::Required EFI file is missing or empty: $relative"
+              exit 1
+            fi
+            echo "Verified file exists: $relative ($(wc -c < "$path") bytes)"
+          done
+          plutil -lint "$EFI/OC/config.plist"
+
+      - name: Sanitize public config and validate target and referenced payloads
+        working-directory: OCLP
+        env:
+          PYTHONUNBUFFERED: "1"
+        run: |
+          set -euo pipefail
+          EFI="$PWD/Build-Folder/OpenCore-Build/EFI"
           CONFIG="$EFI/OC/config.plist"
-          test -s "$EFI/BOOT/BOOTx64.efi"
-          test -s "$EFI/OC/OpenCore.efi"
-          test -s "$CONFIG"
-          test -d "$EFI/OC/ACPI"
-          test -d "$EFI/OC/Drivers"
-          test -d "$EFI/OC/Kexts"
-          plutil -lint "$CONFIG"
 
           python - "$CONFIG" "$EFI" <<'PY'
           import hashlib
@@ -80,34 +93,61 @@ jobs:
           model = revision.get("Original-Model")
           if model != "MacBookAir6,2":
               raise SystemExit(f"Wrong target model: {model!r}")
+          if "Hardware-Probe" in revision:
+              raise SystemExit("Refusing to publish host hardware-probe data")
 
-          # This public artifact must not contain a real machine serial/MLB/UUID.
-          generic = config.get("PlatformInfo", {}).get("Generic", {})
-          for key in ("SystemSerialNumber", "MLB", "SystemUUID"):
-              value = generic.get(key, "")
-              if value not in ("", None):
-                  raise SystemExit(f"Refusing to publish EFI with non-empty {key}")
+          # Public EFI must not expose any real serial, MLB, UUID or ROM.
+          platform = config.setdefault("PlatformInfo", {})
+          identity_fields = {
+              "Generic": ("SystemSerialNumber", "MLB", "SystemUUID", "ROM"),
+              "PlatformNVRAM": ("SystemSerialNumber", "MLB", "SystemUUID", "ROM"),
+              "SMBIOS": ("SystemSerialNumber", "BoardSerialNumber", "ChassisSerialNumber"),
+              "DataHub": ("SystemSerialNumber",),
+          }
+          sanitized = []
+          for section, keys in identity_fields.items():
+              block = platform.setdefault(section, {})
+              for key in keys:
+                  if key in block:
+                      value = block[key]
+                      nonempty = value not in ("", None, b"")
+                      if nonempty:
+                          sanitized.append(f"{section}.{key}")
+                      block[key] = b"" if key == "ROM" else ""
 
+          if sanitized:
+              print("Cleared populated identity fields (values intentionally not logged): " + ", ".join(sanitized), flush=True)
+          else:
+              print("No populated machine identity fields were present.", flush=True)
+
+          config_path.write_bytes(plistlib.dumps(config, fmt=plistlib.FMT_XML, sort_keys=True))
+
+          # Validate every enabled path referenced by the generated configuration.
           oc = efi_root / "OC"
           missing = []
-          for section, entries, folder, key in (
+          groups = (
               ("UEFI", config.get("UEFI", {}).get("Drivers", []), oc / "Drivers", "Path"),
               ("ACPI", config.get("ACPI", {}).get("Add", []), oc / "ACPI", "Path"),
               ("Kernel", config.get("Kernel", {}).get("Add", []), oc / "Kexts", "BundlePath"),
-          ):
+          )
+          for section, entries, folder, key in groups:
               for entry in entries:
                   if entry.get("Enabled", False):
-                      rel = entry.get(key, "")
-                      if rel and not (folder / rel).exists():
-                          missing.append(f"{section}: {rel}")
+                      relative = entry.get(key, "")
+                      if relative and not (folder / relative).exists():
+                          missing.append(f"{section}: {relative}")
           if missing:
               raise SystemExit("Missing enabled payloads:\n" + "\n".join(missing))
 
-          print(f"Target model: {model}")
+          print(f"Target model: {model}", flush=True)
+          print(f"Enabled UEFI drivers: {sum(bool(x.get('Enabled')) for x in config.get('UEFI', {}).get('Drivers', []))}", flush=True)
+          print(f"Enabled ACPI entries: {sum(bool(x.get('Enabled')) for x in config.get('ACPI', {}).get('Add', []))}", flush=True)
+          print(f"Enabled kernel extensions: {sum(bool(x.get('Enabled')) for x in config.get('Kernel', {}).get('Add', []))}", flush=True)
+
           for relative in ("BOOT/BOOTx64.efi", "OC/OpenCore.efi", "OC/config.plist"):
               path = efi_root / relative
               digest = hashlib.sha256(path.read_bytes()).hexdigest()
-              print(f"SHA256 {relative}: {digest}")
+              print(f"SHA256 {relative}: {digest}", flush=True)
           PY
 
       - name: Validate config with OCLP-bundled ocvalidate
@@ -119,7 +159,7 @@ jobs:
           test -x "$OCVALIDATE"
           "$OCVALIDATE" "$CONFIG"
 
-      - name: Upload EFI artifact
+      - name: Upload sanitized EFI artifact
         uses: actions/upload-artifact@v4
         with:
           name: OCLP-2.5.1-MacBookAir6-2-EFI
