@@ -121,6 +121,19 @@ jobs:
 
           config_path.write_bytes(plistlib.dumps(config, fmt=plistlib.FMT_XML, sort_keys=True))
 
+          # OCLP adds this Windows boot-manager path for external builds when
+          # CI validation is disabled. This recovery USB is macOS-only; the
+          # Windows Boot Manager override is unnecessary and rejected as
+          # redundant by OpenCore 1.0.4 ocvalidate.
+          misc = config.setdefault("Misc", {})
+          bless = misc.get("BlessOverride", [])
+          windows_boot_manager = r"\\EFI\\Microsoft\\Boot\\bootmgfw.efi"
+          filtered_bless = [entry for entry in bless if entry.lower() != windows_boot_manager.lower()]
+          if len(filtered_bless) != len(bless):
+              print("Removed OCLP-added Windows Boot Manager BlessOverride (not used by this macOS-only recovery media).", flush=True)
+              misc["BlessOverride"] = filtered_bless
+              config_path.write_bytes(plistlib.dumps(config, fmt=plistlib.FMT_XML, sort_keys=True))
+
           # Validate every enabled path referenced by the generated configuration.
           oc = build_root / "EFI" / "OC"
           groups = (
