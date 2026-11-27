@@ -51,24 +51,24 @@ jobs:
         run: |
           python OpenCore-Patcher-GUI.command --build --model MacBookAir6,2 --verbose
 
-      - name: Inspect generated EFI structure
+      - name: Inspect native OCLP bootstrap layout
         working-directory: OCLP
         shell: bash
         run: |
           set -euo pipefail
-          EFI="$PWD/Build-Folder/OpenCore-Build/EFI"
-          echo "Generated EFI root: $EFI"
-          test -d "$EFI"
-          find "$EFI" -maxdepth 3 -print | sort
-          for relative in "BOOT/BOOTx64.efi" "OC/OpenCore.efi" "OC/config.plist"; do
-            path="$EFI/$relative"
+          BUILD="$PWD/Build-Folder/OpenCore-Build"
+          echo "Generated OCLP build root: $BUILD"
+          test -d "$BUILD"
+          find "$BUILD" -maxdepth 5 -print | sort
+          for relative in "EFI/OC/OpenCore.efi" "EFI/OC/config.plist" "System/Library/CoreServices/boot.efi"; do
+            path="$BUILD/$relative"
             if [ ! -s "$path" ]; then
-              echo "::error::Required EFI file is missing or empty: $relative"
+              echo "::error::Required OCLP bootstrap file is missing or empty: $relative"
               exit 1
             fi
-            echo "Verified file exists: $relative ($(wc -c < "$path") bytes)"
+            echo "Verified OCLP file: $relative ($(wc -c < "$path") bytes)"
           done
-          plutil -lint "$EFI/OC/config.plist"
+          plutil -lint "$BUILD/EFI/OC/config.plist"
 
       - name: Sanitize public config and validate target and referenced payloads
         working-directory: OCLP
@@ -76,17 +76,17 @@ jobs:
           PYTHONUNBUFFERED: "1"
         run: |
           set -euo pipefail
-          EFI="$PWD/Build-Folder/OpenCore-Build/EFI"
-          CONFIG="$EFI/OC/config.plist"
+          BUILD="$PWD/Build-Folder/OpenCore-Build"
+          CONFIG="$BUILD/EFI/OC/config.plist"
 
-          python - "$CONFIG" "$EFI" <<'PY'
+          python - "$CONFIG" "$BUILD" <<'PY'
           import hashlib
           import pathlib
           import plistlib
           import sys
 
           config_path = pathlib.Path(sys.argv[1])
-          efi_root = pathlib.Path(sys.argv[2])
+          build_root = pathlib.Path(sys.argv[2])
           config = plistlib.loads(config_path.read_bytes())
 
           revision = config.get("#Revision", {})
@@ -110,8 +110,7 @@ jobs:
               for key in keys:
                   if key in block:
                       value = block[key]
-                      nonempty = value not in ("", None, b"")
-                      if nonempty:
+                      if value not in ("", None, b""):
                           sanitized.append(f"{section}.{key}")
                       block[key] = b"" if key == "ROM" else ""
 
@@ -123,13 +122,13 @@ jobs:
           config_path.write_bytes(plistlib.dumps(config, fmt=plistlib.FMT_XML, sort_keys=True))
 
           # Validate every enabled path referenced by the generated configuration.
-          oc = efi_root / "OC"
-          missing = []
+          oc = build_root / "EFI" / "OC"
           groups = (
               ("UEFI", config.get("UEFI", {}).get("Drivers", []), oc / "Drivers", "Path"),
               ("ACPI", config.get("ACPI", {}).get("Add", []), oc / "ACPI", "Path"),
               ("Kernel", config.get("Kernel", {}).get("Add", []), oc / "Kexts", "BundlePath"),
           )
+          missing = []
           for section, entries, folder, key in groups:
               for entry in entries:
                   if entry.get("Enabled", False):
@@ -144,8 +143,12 @@ jobs:
           print(f"Enabled ACPI entries: {sum(bool(x.get('Enabled')) for x in config.get('ACPI', {}).get('Add', []))}", flush=True)
           print(f"Enabled kernel extensions: {sum(bool(x.get('Enabled')) for x in config.get('Kernel', {}).get('Add', []))}", flush=True)
 
-          for relative in ("BOOT/BOOTx64.efi", "OC/OpenCore.efi", "OC/config.plist"):
-              path = efi_root / relative
+          for relative in (
+              "EFI/OC/OpenCore.efi",
+              "EFI/OC/config.plist",
+              "System/Library/CoreServices/boot.efi",
+          ):
+              path = build_root / relative
               digest = hashlib.sha256(path.read_bytes()).hexdigest()
               print(f"SHA256 {relative}: {digest}", flush=True)
           PY
@@ -159,10 +162,10 @@ jobs:
           test -x "$OCVALIDATE"
           "$OCVALIDATE" "$CONFIG"
 
-      - name: Upload sanitized EFI artifact
+      - name: Upload complete OCLP bootstrap artifact
         uses: actions/upload-artifact@v4
         with:
-          name: OCLP-2.5.1-MacBookAir6-2-EFI
-          path: OCLP/Build-Folder/OpenCore-Build/EFI
+          name: OCLP-2.5.1-MacBookAir6-2-Bootstrap
+          path: OCLP/Build-Folder/OpenCore-Build
           if-no-files-found: error
           retention-days: 7
